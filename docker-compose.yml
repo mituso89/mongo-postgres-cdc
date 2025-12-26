@@ -1,0 +1,137 @@
+version: "3.9"
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    command: >
+      bash -c "
+      mongod --replSet rs0 --bind_ip_all --port 27017
+      "
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  mongo-init:
+    image: mongo:7
+    depends_on:
+      - mongo
+    entrypoint: >
+      bash -c "
+      sleep 3 &&
+      mongosh --host mongo:27017 --eval 'rs.initiate({_id:\"rs0\", members:[{_id:0, host:\"mongo:27017\"}]})' &&
+      echo 'Replica set initiated'
+      "
+    restart: "no"
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: appdb
+    ports:
+      - "5432:5432"
+    command: >
+      postgres
+      -c shared_buffers=256MB
+      -c wal_buffers=16MB
+      -c max_wal_size=2048MB
+      -c checkpoint_timeout=600
+      -c synchronous_commit=off
+      -c max_connections=200
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  pg-init:
+    image: postgres:16
+    depends_on:
+      - postgres
+    environment:
+      PGPASSWORD: app
+    volumes:
+      - ./sql:/sql
+    entrypoint: >
+      bash -c "
+      sleep 3 &&
+      psql -h postgres -U app -d appdb -f /sql/schema.sql &&
+      echo 'Postgres schema applied'
+      "
+    restart: "no"
+
+  writer:
+    build: ./writer
+    container_name: writer
+    depends_on:
+      - mongo-init
+    environment:
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGO_DB: app
+      MONGO_COL: orders
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  listener:
+    build: ./listener
+    container_name: listener
+    depends_on:
+      - mongo-init
+      - redis
+    environment:
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGO_DB: app
+      MONGO_COL: orders
+      REDIS_URI: redis://redis:6379
+      STREAM_NAME: change_stream
+      FULL_DOCUMENT: "updateLookup"
+    restart: unless-stopped
+
+  worker:
+    build: ./worker
+    container_name: worker
+    depends_on:
+      - mongo-init
+      - pg-init
+      - redis
+      - listener
+    environment:
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGO_DB: app
+      MONGO_COL: orders
+      PG_URI: postgres://app:app@postgres:5432/appdb
+      REDIS_URI: redis://redis:6379
+      STREAM_NAME: change_stream
+      CONSUMER_GROUP: pg_writers
+
+      # Performance tuning
+      BATCH_SIZE: "500"
+      BLOCK_MS: "1000"
+    restart: unless-stopped
+
+  k6:
+    image: grafana/k6:latest
+    container_name: k6
+    depends_on:
+      - writer
+    volumes:
+      - ./k6:/scripts
+    entrypoint: ["sh", "-c", "tail -f /dev/null"]
+    # so it starts idle and you can exec into it
+
+volumes:
+  mongo_data:
+  redis_data:
+  pg_data:
+  

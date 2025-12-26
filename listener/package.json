@@ -1,0 +1,11 @@
+{
+  "name": "change-stream-listener",
+  "version": "1.0.0",
+  "main": "index.js",
+  "type": "commonjs",
+  "dependencies": {
+    "mongodb": "^6.10.0",
+    "redis": "^4.6.0",
+    "pino": "^9.5.0"
+  }
+}
